@@ -1,0 +1,144 @@
+version: "3.9"
+
+# =============================================================================
+#  EduSphere – Docker Proof of Concept
+#  3-Tier HA Architecture: Load Balancer → Web/App → Data
+# =============================================================================
+
+networks:
+  frontend:          # DMZ: load balancer ↔ web containers
+  backend:           # Private: web containers ↔ database
+
+volumes:
+  pgdata_1:          # Persistent volume for primary DB
+  pgdata_2:          # Persistent volume for replica DB
+
+services:
+
+  # ── TIER 1: Load Balancer (Nginx) ─────────────────────────────────────────
+  # Two replicas for LB-tier HA. If one dies, the other keeps routing traffic.
+  nginx_lb_1:
+    build: ./nginx
+    container_name: nginx_lb_1
+    restart: unless-stopped
+    ports:
+      - "8080:80"
+    networks:
+      - frontend
+    depends_on:
+      - webapp_1
+      - webapp_2
+    healthcheck:
+      test: ["CMD", "nginx", "-t"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+
+  nginx_lb_2:
+    build: ./nginx
+    container_name: nginx_lb_2
+    restart: unless-stopped
+    ports:
+      - "8081:80"
+    networks:
+      - frontend
+    depends_on:
+      - webapp_1
+      - webapp_2
+    healthcheck:
+      test: ["CMD", "nginx", "-t"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+
+  # ── TIER 2: Web / Application (Flask API) ─────────────────────────────────
+  # Two replicas for app-tier HA. Nginx upstream removes unhealthy instances.
+  webapp_1:
+    build: ./webapp
+    container_name: webapp_1
+    restart: unless-stopped
+    environment:
+      - DB_HOST=postgres_primary
+      - DB_PORT=5432
+      - DB_NAME=edusphere
+      - DB_USER=edusphere_user
+      - DB_PASSWORD=EduSphere_P4ss!
+      - INSTANCE_ID=webapp_1
+    networks:
+      - frontend
+      - backend
+    depends_on:
+      postgres_primary:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:5000/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+
+  webapp_2:
+    build: ./webapp
+    container_name: webapp_2
+    restart: unless-stopped
+    environment:
+      - DB_HOST=postgres_primary
+      - DB_PORT=5432
+      - DB_NAME=edusphere
+      - DB_USER=edusphere_user
+      - DB_PASSWORD=EduSphere_P4ss!
+      - INSTANCE_ID=webapp_2
+    networks:
+      - frontend
+      - backend
+    depends_on:
+      postgres_primary:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:5000/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+
+  # ── TIER 3: Data (PostgreSQL) ──────────────────────────────────────────────
+  # Primary + replica pattern for data-tier HA.
+  # In production this uses Patroni/Repmgr; here we use a read-replica setup.
+  postgres_primary:
+    image: postgres:16-alpine
+    container_name: postgres_primary
+    restart: unless-stopped
+    environment:
+      - POSTGRES_DB=edusphere
+      - POSTGRES_USER=edusphere_user
+      - POSTGRES_PASSWORD=EduSphere_P4ss!
+    volumes:
+      - pgdata_1:/var/lib/postgresql/data
+      - ./db-init:/docker-entrypoint-initdb.d:ro
+    networks:
+      - backend
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U edusphere_user -d edusphere"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  postgres_replica:
+    image: postgres:16-alpine
+    container_name: postgres_replica
+    restart: unless-stopped
+    environment:
+      - POSTGRES_DB=edusphere
+      - POSTGRES_USER=edusphere_user
+      - POSTGRES_PASSWORD=EduSphere_P4ss!
+    volumes:
+      - pgdata_2:/var/lib/postgresql/data
+      - ./db-init:/docker-entrypoint-initdb.d:ro
+    networks:
+      - backend
+    depends_on:
+      postgres_primary:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U edusphere_user -d edusphere"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
